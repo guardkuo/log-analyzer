@@ -268,7 +268,10 @@ export async function parseLogs(inputFile: string, outDir: string): Promise<Pars
       }
     }
 
-    if (state.allQMSTicketDB.some((t) => t.QMS === officeID && t.SN === idPart)) {
+    // 同一張 ticket 可能有多份 log：兩個 DB 都要檢查，
+    // 否則第一次分析無失效硬碟（只進 analysisQMSTicketDB）時，後續 log 會重複分析並產生重複列
+    const isDuplicateTicket = (t: TicketInfo) => t.QMS === officeID && t.SN === idPart;
+    if (state.allQMSTicketDB.some(isDuplicateTicket) || state.analysisQMSTicketDB.some(isDuplicateTicket)) {
       state.errorLogList.push("忽略檔案: " + configFilePath + ", " + officeID + " 已分析");
       continue;
     }

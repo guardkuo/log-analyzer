@@ -92,6 +92,7 @@ function escapeCsvCell(val: unknown): string {
 
 export function searchTicketMap(ticketMap: TicketInfo[], ticket: TicketInfo): number {
   for (const item of ticketMap) {
+    if (item === ticket) continue; // 排除自我比對，否則呼叫端的 <= 0 過濾永遠成立（去重失效）
     if (item.QMS === ticket.QMS && item.SN === ticket.SN) {
       return -1;
     } else if (
@@ -100,7 +101,7 @@ export function searchTicketMap(ticketMap: TicketInfo[], ticket: TicketInfo): nu
       item.numOfFailDrvBeforeErr === ticket.numOfFailDrvBeforeErr &&
       item.numOfFailDrvAfterErr === ticket.numOfFailDrvAfterErr &&
       item.numOfFaidDrvNotFound === ticket.numOfFaidDrvNotFound &&
-      item.numOfFaidDrvNotFound === ticket.numOfDrvNotFailed
+      item.numOfDrvNotFailed === ticket.numOfDrvNotFailed
     ) {
       return 1;
     }
