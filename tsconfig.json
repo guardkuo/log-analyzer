@@ -1,0 +1,36 @@
+{
+  "//": "僅供編輯器/tsc 型別檢查使用。pi 載入延伸工具時會自己對應 host-provided 模組，本檔不影響執行期。",
+  "compilerOptions": {
+    "target": "ES2023",
+    "lib": ["ES2023"],
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "esModuleInterop": true,
+    "resolveJsonModule": true,
+    "forceConsistentCasingInFileNames": true,
+    "baseUrl": ".",
+    "typeRoots": [
+      "../../install/releases/1.8.0/node_modules/@types",
+      "./node_modules/@types"
+    ],
+    "types": ["node"],
+    "paths": {
+      "@earendil-works/pi-coding-agent": [
+        "../../install/releases/1.8.0/node_modules/@earendil-works/pi-coding-agent/dist/index.d.ts"
+      ],
+      "@earendil-works/pi-agent-core": [
+        "../../install/releases/1.8.0/node_modules/@earendil-works/pi-agent-core/dist/index.d.ts"
+      ],
+      "@earendil-works/pi-tui": [
+        "../../install/releases/1.8.0/node_modules/@earendil-works/pi-tui/dist/index.d.ts"
+      ],
+      "typebox": ["../../install/releases/1.8.0/node_modules/typebox/build/index.d.mts"],
+      "typebox/compile": ["../../install/releases/1.8.0/node_modules/typebox/build/compile/index.d.mts"],
+      "typebox/value": ["../../install/releases/1.8.0/node_modules/typebox/build/value/index.d.mts"]
+    }
+  },
+  "include": ["*.ts"]
+}
