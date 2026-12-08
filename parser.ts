@@ -524,6 +524,23 @@ export async function parseLogs(inputFile: string, outDir: string): Promise<Pars
       "     " + state.allQMSTicketDB.length + "                    " + numOfDisk + "               " + numOfBefore + "                " + numOfAfter + "                           " + numOfNotFound + "                        " + numOfNotFailed
     );
     await fs.writeFile(path.join(outDir, CONFIG.summaryFile + ".txt"), sumLines.join("\r\n") + "\r\n", "utf8");
+    // Summary1.txt：失效 ticket 明細 + 失效硬碟型號統計（對應原版 LogParse.ps1 L1366-1370，移植時遺漏）
+    const summary1Sections: Array<string> = [];
+    if (state.allQMSTicketDB.length > 0) {
+      summary1Sections.push(
+        "=== All QMS Ticket DB ===\r\n" +
+          formatTable(
+            state.allQMSTicketDB,
+            ["QMS", "SN", "ModelName", "numOfFailDrv", "numOfFailDrvBeforeErr", "numOfFailDrvAfterErr", "numOfFaidDrvNotFound", "numOfDrvNotFailed"]
+          )
+      );
+    }
+    if (state.analysisDisks.length > 0) {
+      summary1Sections.push("=== Failed Disk Models ===\r\n" + formatTable(state.analysisDisks, ["Vendor", "Model", "Count"]));
+    }
+    if (summary1Sections.length > 0) {
+      await fs.writeFile(path.join(outDir, CONFIG.summaryFile + "1.txt"), summary1Sections.join("\r\n\r\n") + "\r\n", "utf8");
+    }
     await writeTicketSummary(CONFIG.summaryFile, outDir, state.allQMSTicketDB);
     await writeTicketSummary(CONFIG.summaryFile + "_unfailure", outDir, state.analysisQMSTicketDB);
     await writeTicketSummaryReadme(outDir);
