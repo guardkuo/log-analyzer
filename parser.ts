@@ -218,6 +218,8 @@ async function processOneEvtFile(
   try {
     await fs.access(evtPath);
   } catch {
+    // 原版僅 Write-Warning；補進 error.log 避免無聲略過、無法對帳
+    state.errorLogList.push("[略過] 檔案不存在或無法存取: " + rawEvtPath);
     return;
   }
 
@@ -257,6 +259,7 @@ async function processOneEvtFile(
       await fs.access(configFilePath);
     } catch {
       state.errorLogList.push("找不到檔案: " + configFilePath);
+      unprocessFileList.push(evtPath);
       return;
     }
   }
@@ -266,6 +269,7 @@ async function processOneEvtFile(
   const isDuplicateTicket = (t: TicketInfo) => t.QMS === officeID && t.SN === idPart;
   if (state.allQMSTicketDB.some(isDuplicateTicket) || state.analysisQMSTicketDB.some(isDuplicateTicket)) {
     state.errorLogList.push("忽略檔案: " + configFilePath + ", " + officeID + " 已分析");
+    unprocessFileList.push(evtPath);
     return;
   }
 
@@ -340,7 +344,13 @@ async function processOneEvtFile(
     const dt = parseLogDateTime(l);
     return dt !== null && qmsIssueTime.getTime() - dt.getTime() < maxAnalysisMs;
   });
-  if (drvErrMatches.length === 0) return;
+  if (drvErrMatches.length === 0) {
+    // 對齊原版 LogParse.ps1 L700-713 的刻意修正：有 media error 但無 drive fail 事件
+    // （例如 drive 還沒失效）是正常情況，不可 return，否則這類 HDD 不會有任何記錄；
+    // 往下跑時 Get-Drive-Failure-Event 回傳 null，自然走非 drive fail 分支，
+    // media error 報告仍會寫進 NoDrvFail 資料夾並計入 analysisQMSTicketDB
+    state.logList.push("[僅 media error] 檔案: " + evtPath + " (無 drive fail 事件，繼續記錄 media error 報告)");
+  }
   const rebuildSeq = new Array<RebuildRecord>();
   for (const line of evtLines) {
     if (!REGEX.rebuildCol7.test(line)) continue;
