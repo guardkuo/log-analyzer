@@ -192,6 +192,254 @@ function splitMediaErrorGroup(logsObj: Array<ParsedMediaLog>, sortByTimeFirst: b
   return report;
 }
 
+/** 逐檔輸出清單：由 parseLogs 建立、傳入 processOneEvtFile 累積 */
+interface ProcessLists {
+  summaryList: Array<string>;
+  summary1List: Array<string>;
+  processFileList: Array<string>;
+  unprocessFileList: Array<string>;
+  processMoreFileList: Array<string>;
+}
+
+/**
+ * 處理單一 evt 檔（原 parseLogs 迴圈主體）。
+ * 例外會往外拋，由 parseLogs 的呼叫端捕捉並記入 error.log，
+ * 避免單一檔案失敗（網路磁機中斷、檔案被鎖等）中斷整批分析與總結報表。
+ */
+async function processOneEvtFile(
+  rawEvtPath: string,
+  outDir: string,
+  state: AnalyzeState,
+  lists: ProcessLists
+): Promise<void> {
+  const { summaryList, summary1List, processFileList, unprocessFileList, processMoreFileList } = lists;
+
+  let evtPath = rawEvtPath;
+  try {
+    await fs.access(evtPath);
+  } catch {
+    return;
+  }
+
+  const fileInfo = path.parse(evtPath);
+  const origStat = await fs.stat(evtPath);
+  const officeID = getOfficeID(evtPath);
+  const idPart = fileInfo.name.split(".")[0];
+
+  if (CONFIG.useDebLog) {
+    const fullPath = path.join(fileInfo.dir, idPart + ".evt+deb.0.5.full.txt");
+    try {
+      await fs.access(fullPath);
+      evtPath = fullPath;
+    } catch {
+      // 維持原 evtPath
+    }
+  }
+
+  const evtContent = await fs.readFile(evtPath, "utf8");
+  const evtLines = evtContent.split(/\r?\n/);
+  const mediaErrMatches = evtLines.filter((l) => REGEX.mediaErrorCol7.test(l));
+
+  if (mediaErrMatches.length < CONFIG.minMatchCount) {
+    if (mediaErrMatches.length > 0) {
+      state.logList.push("[跳過] 檔案: " + evtPath + " (僅 " + mediaErrMatches.length + " 筆，未達門檻)");
+    }
+    unprocessFileList.push(evtPath);
+    return;
+  }
+
+  let configFilePath = path.join(fileInfo.dir, idPart + "_Conf.txt");
+  try {
+    await fs.access(configFilePath);
+  } catch {
+    configFilePath = path.join(fileInfo.dir, "config.txt");
+    try {
+      await fs.access(configFilePath);
+    } catch {
+      state.errorLogList.push("找不到檔案: " + configFilePath);
+      return;
+    }
+  }
+
+  // 同一張 ticket 可能有多份 log：兩個 DB 都要檢查，
+  // 否則第一次分析無失效硬碟（只進 analysisQMSTicketDB）時，後續 log 會重複分析並產生重複列
+  const isDuplicateTicket = (t: TicketInfo) => t.QMS === officeID && t.SN === idPart;
+  if (state.allQMSTicketDB.some(isDuplicateTicket) || state.analysisQMSTicketDB.some(isDuplicateTicket)) {
+    state.errorLogList.push("忽略檔案: " + configFilePath + ", " + officeID + " 已分析");
+    return;
+  }
+
+  const qmsIssueTime = origStat.birthtime.getTime() > 0 ? origStat.birthtime : origStat.mtime;
+  const timestamp = formatTimestamp(qmsIssueTime);
+  const logDirection = path.dirname(evtPath);
+
+  const thisTicket: TicketInfo = {
+    ModelName: "0",
+    QMS: officeID,
+    SN: idPart,
+    reportTime: timestamp,
+    LogLocation: logDirection,
+    MaxRespTime: "0",
+    MaxTag: "0",
+    MaxIOTimeout: "0",
+    numOfFailDrv: 0,
+    numOfFailDrvBeforeErr: 0,
+    numOfFailDrvAfterErr: 0,
+    numOfFaidDrvNotFound: 0,
+    numOfDrvNotFailed: 0,
+    DiskList: new Array<DiskInfo>(),
+  };
+
+  processFileList.push(evtPath);
+  const storageConfig = await getDiskMap(configFilePath);
+  const diskMap = new Map<number, string>();
+
+  if (storageConfig) {
+    thisTicket.ModelName = storageConfig.Model;
+    thisTicket.MaxRespTime = storageConfig.MaxRespTime;
+    thisTicket.MaxTag = storageConfig.MaxTag;
+    thisTicket.MaxIOTimeout = storageConfig.MaxIOTimeout;
+    for (const item of storageConfig.DiskList) {
+      diskMap.set(
+        item.ID,
+        "SCSI ID:" + item.ID + " " + item.VendorProduct + " REV:" + item.Revision + " (SN:" + item.SerialNumber + ") (Capacity:" + item.SizeGB + " GB)"
+      );
+    }
+  }
+  summaryList.push(evtPath + " : " + mediaErrMatches[0].trim());
+  const parsedLogsObj = buildParseLog(mediaErrMatches, qmsIssueTime);
+  const finalReport = splitMediaErrorGroup(parsedLogsObj, false);
+  const analysisReport = splitMediaErrorGroup(parsedLogsObj, true);
+  const sortedFinalReport = finalReport.slice().sort(
+    (a, b) => a.DriveID - b.DriveID || (a.SectorDec < b.SectorDec ? -1 : a.SectorDec > b.SectorDec ? 1 : 0)
+  );
+  const sortedFinalAnalysisReport = analysisReport.slice().sort(
+    (a, b) => a.DriveID - b.DriveID || a.StartTime.getTime() - b.StartTime.getTime()
+  );
+  const drvFailedMatches = evtLines.filter((l) => REGEX.pattern1Col7.test(l));
+  const subOutDir =
+    drvFailedMatches.length === 0 ? path.join(outDir, "NoDrvFail", officeID) : path.join(outDir, officeID);
+  await fs.mkdir(subOutDir, { recursive: true });
+  await fs.copyFile(configFilePath, path.join(subOutDir, idPart + "config" + timestamp + ".txt"));
+  const debList = new Array<string>();
+  const debPath = path.join(fileInfo.dir, idPart + ".deb.0.5.full.txt");
+  try {
+    const debContent = await fs.readFile(debPath, "utf8");
+    for (const line of debContent.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (trimmed && REGEX.debKeyword.test(trimmed)) {
+        debList.push(trimmed);
+      }
+    }
+  } catch {
+    // 無 deb 檔
+  }
+  const maxAnalysisMs = CONFIG.minAnalysisDaysBeforeIssued * 24 * 60 * 60 * 1000;
+  const drvErrMatches = evtLines.filter((l) => {
+    if (!REGEX.drvErrCol7.test(l)) return false;
+    const dt = parseLogDateTime(l);
+    return dt !== null && qmsIssueTime.getTime() - dt.getTime() < maxAnalysisMs;
+  });
+  if (drvErrMatches.length === 0) return;
+  const rebuildSeq = new Array<RebuildRecord>();
+  for (const line of evtLines) {
+    if (!REGEX.rebuildCol7.test(line)) continue;
+    const dt = parseLogDateTime(line);
+    if (!dt) continue;
+    const startM = line.match(REGEX.rebuildStart);
+    if (startM?.groups?.LD) {
+      const ld = startM.groups.LD;
+      const existing = rebuildSeq.find((r) => r.LDID === ld && r.EndTime === null);
+      if (existing) {
+        // 同 LD 在尚未收尾前又出現一次開始事件：目前行為是起點往後移（區間變窄）
+        if (dt.getTime() !== existing.StartTime.getTime()) {
+          state.errorLogList.push(
+            officeID + ": LD " + ld + " rebuild 開始事件重複，StartTime 由 " +
+              formatLogDateTime(existing.StartTime) + " 改為 " + formatLogDateTime(dt)
+          );
+        }
+        existing.StartTime = dt;
+      } else {
+        rebuildSeq.push({ LDID: ld, StartTime: dt, EndTime: null });
+      }
+    } else {
+      const cmpltM = line.match(REGEX.rebuildCmplt);
+      if (cmpltM?.groups?.LD) {
+        // RebuildRecord 一律與 StartTime 同時建立（見上方 push）， StartTime 不會為 null
+        const existing = rebuildSeq.find(
+          (r) => r.LDID === cmpltM.groups!.LD && r.EndTime === null
+        );
+        if (existing) existing.EndTime = dt;
+        else {
+          // 孤立完成事件：開始事件落在日誌範圍外或被過濾掉，該段重建期間對判定不可見
+          state.errorLogList.push(
+            officeID + ": LD " + cmpltM.groups.LD + " rebuild 完成事件找不到對應的開始事件（起點可能在日誌範圍外）: " +
+              formatLogDateTime(dt)
+          );
+        }
+      }
+    }
+  }
+  const { doMore, supportElapsed } = analyzeTicketDisks({
+    officeID,
+    idPart,
+    qmsIssueTime,
+    thisTicket,
+    storageConfig,
+    diskMap,
+    sortedFinalAnalysisReport,
+    drvErrMatches,
+    debList,
+    rebuildSeq,
+    state,
+  });
+  const baseName = fileInfo.name;
+  const mediaErrOutPath = path.join(subOutDir, baseName + "_" + timestamp + "_mediaerror.txt");
+  const reportSections = [
+    "=== Disk Media Error Analysis Report (Grouped by ID) ===\r\nGenerated on: " + new Date() + "\r\nIssued on: " + qmsIssueTime + "\r\n",
+    formatTable(parsedLogsObj, ["ID", "SectorHex", "GBZone", "Time", "Elapsed", "AdjElapsed"]),
+    formatTable(sortedFinalReport, ["DriveID", "StartSector", "GB_Zone", "ErrorCount", "StartTime", "EndTime", "Duration", "Elapsed"]),
+    formatTable(sortedFinalAnalysisReport, ["DriveID", "StartSector", "GB_Zone", "ErrorCount", "StartTime", "EndTime", "Duration", "Elapsed"]),
+  ].filter(Boolean);
+  await fs.writeFile(mediaErrOutPath, reportSections.join("\r\n\r\n") + "\r\n", "utf8");
+  if (supportElapsed && storageConfig) {
+    await logMediaErrorEvent(officeID, parsedLogsObj, storageConfig.DiskList, path.join(outDir, CONFIG.mediaErrorSummaryFile));
+  }
+  const csvPath = path.join(subOutDir, "Disk_Error_Report_" + baseName + "_" + timestamp + ".csv");
+  const csvCols: Array<keyof MediaErrorGroupReport> = [
+    "DriveID", "StartSector", "GB_Zone", "ErrorCount", "StartTime", "EndTime", "Duration", "Elapsed",
+  ];
+  const csvBody = [
+    csvCols.join(","),
+    ...sortedFinalReport.map((r) =>
+      csvCols.map((c) => '"' + (r[c] instanceof Date ? (r[c] as Date).toISOString() : String(r[c])) + '"').join(",")
+    ),
+  ].join("\r\n");
+  await fs.writeFile(csvPath, "\uFEFF" + csvBody, "utf8");
+  if (drvFailedMatches.length > 0) {
+    const evtFiltered = evtLines
+      .map((l) => l.trim())
+      .filter((l) => {
+        if (!l) return false;
+        const cols = l.split(/\s+/);
+        return cols.length >= 7 && REGEX.pattern2Col7.test(" " + l);
+      });
+    if (evtFiltered.length > 0) {
+      summary1List.push(evtPath + " : " + mediaErrMatches[0].trim());
+      const merged = evtFiltered.concat(debList).sort((a, b) => {
+        const ta = parseLogDateTime(a)?.getTime() ?? 0;
+        const tb = parseLogDateTime(b)?.getTime() ?? 0;
+        return ta - tb;
+      });
+      await fs.writeFile(path.join(subOutDir, baseName + "_" + timestamp + "_error.txt"), merged.join("\r\n") + "\r\n", "utf8");
+      if (CONFIG.backupLogFile) {
+        await backupLogFiles(fileInfo.dir, idPart, timestamp, subOutDir);
+      }
+    }
+  }
+  if (doMore) processMoreFileList.push(evtPath);
+}
+
 export async function parseLogs(inputFile: string, outDir: string): Promise<ParseSummary> {
   const rawListContent = await fs.readFile(inputFile, "utf8");
   const filePaths = rawListContent
@@ -205,6 +453,8 @@ export async function parseLogs(inputFile: string, outDir: string): Promise<Pars
   const processFileList = new Array<string>();
   const unprocessFileList = new Array<string>();
   const processMoreFileList = new Array<string>();
+
+  const lists: ProcessLists = { summaryList, summary1List, processFileList, unprocessFileList, processMoreFileList };
 
   const state: AnalyzeState = {
     allQMSTicketDB: new Array<TicketInfo>(),
@@ -221,231 +471,14 @@ export async function parseLogs(inputFile: string, outDir: string): Promise<Pars
   };
 
   for (const rawEvtPath of filePaths) {
-    let evtPath = rawEvtPath;
     try {
-      await fs.access(evtPath);
-    } catch {
-      continue;
+      await processOneEvtFile(rawEvtPath, outDir, state, lists);
+    } catch (err) {
+      // 單一檔案失敗不中斷整批：記入 error.log 後繼續處理下一檔
+      state.errorLogList.push("[例外] 處理失敗: " + rawEvtPath + " - " + (err instanceof Error ? err.message : String(err)));
     }
-
-    const fileInfo = path.parse(evtPath);
-    const origStat = await fs.stat(evtPath);
-    const officeID = getOfficeID(evtPath);
-    const idPart = fileInfo.name.split(".")[0];
-
-    if (CONFIG.useDebLog) {
-      const fullPath = path.join(fileInfo.dir, idPart + ".evt+deb.0.5.full.txt");
-      try {
-        await fs.access(fullPath);
-        evtPath = fullPath;
-      } catch {
-        // 維持原 evtPath
-      }
-    }
-
-    const evtContent = await fs.readFile(evtPath, "utf8");
-    const evtLines = evtContent.split(/\r?\n/);
-    const mediaErrMatches = evtLines.filter((l) => REGEX.mediaErrorCol7.test(l));
-
-    if (mediaErrMatches.length < CONFIG.minMatchCount) {
-      if (mediaErrMatches.length > 0) {
-        state.logList.push("[跳過] 檔案: " + evtPath + " (僅 " + mediaErrMatches.length + " 筆，未達門檻)");
-      }
-      unprocessFileList.push(evtPath);
-      continue;
-    }
-
-    let configFilePath = path.join(fileInfo.dir, idPart + "_Conf.txt");
-    try {
-      await fs.access(configFilePath);
-    } catch {
-      configFilePath = path.join(fileInfo.dir, "config.txt");
-      try {
-        await fs.access(configFilePath);
-      } catch {
-        state.errorLogList.push("找不到檔案: " + configFilePath);
-        continue;
-      }
-    }
-
-    // 同一張 ticket 可能有多份 log：兩個 DB 都要檢查，
-    // 否則第一次分析無失效硬碟（只進 analysisQMSTicketDB）時，後續 log 會重複分析並產生重複列
-    const isDuplicateTicket = (t: TicketInfo) => t.QMS === officeID && t.SN === idPart;
-    if (state.allQMSTicketDB.some(isDuplicateTicket) || state.analysisQMSTicketDB.some(isDuplicateTicket)) {
-      state.errorLogList.push("忽略檔案: " + configFilePath + ", " + officeID + " 已分析");
-      continue;
-    }
-
-    const qmsIssueTime = origStat.birthtime.getTime() > 0 ? origStat.birthtime : origStat.mtime;
-    const timestamp = formatTimestamp(qmsIssueTime);
-    const logDirection = path.dirname(evtPath);
-
-    const thisTicket: TicketInfo = {
-      ModelName: "0",
-      QMS: officeID,
-      SN: idPart,
-      reportTime: timestamp,
-      LogLocation: logDirection,
-      MaxRespTime: "0",
-      MaxTag: "0",
-      MaxIOTimeout: "0",
-      numOfFailDrv: 0,
-      numOfFailDrvBeforeErr: 0,
-      numOfFailDrvAfterErr: 0,
-      numOfFaidDrvNotFound: 0,
-      numOfDrvNotFailed: 0,
-      DiskList: new Array<DiskInfo>(),
-    };
-
-    processFileList.push(evtPath);
-    const storageConfig = await getDiskMap(configFilePath);
-    const diskMap = new Map<number, string>();
-
-    if (storageConfig) {
-      thisTicket.ModelName = storageConfig.Model;
-      thisTicket.MaxRespTime = storageConfig.MaxRespTime;
-      thisTicket.MaxTag = storageConfig.MaxTag;
-      thisTicket.MaxIOTimeout = storageConfig.MaxIOTimeout;
-      for (const item of storageConfig.DiskList) {
-        diskMap.set(
-          item.ID,
-          "SCSI ID:" + item.ID + " " + item.VendorProduct + " REV:" + item.Revision + " (SN:" + item.SerialNumber + ") (Capacity:" + item.SizeGB + " GB)"
-        );
-      }
-    }
-    summaryList.push(evtPath + " : " + mediaErrMatches[0].trim());
-    const parsedLogsObj = buildParseLog(mediaErrMatches, qmsIssueTime);
-    const finalReport = splitMediaErrorGroup(parsedLogsObj, false);
-    const analysisReport = splitMediaErrorGroup(parsedLogsObj, true);
-    const sortedFinalReport = finalReport.slice().sort(
-      (a, b) => a.DriveID - b.DriveID || (a.SectorDec < b.SectorDec ? -1 : a.SectorDec > b.SectorDec ? 1 : 0)
-    );
-    const sortedFinalAnalysisReport = analysisReport.slice().sort(
-      (a, b) => a.DriveID - b.DriveID || a.StartTime.getTime() - b.StartTime.getTime()
-    );
-    const drvFailedMatches = evtLines.filter((l) => REGEX.pattern1Col7.test(l));
-    const subOutDir =
-      drvFailedMatches.length === 0 ? path.join(outDir, "NoDrvFail", officeID) : path.join(outDir, officeID);
-    await fs.mkdir(subOutDir, { recursive: true });
-    await fs.copyFile(configFilePath, path.join(subOutDir, idPart + "config" + timestamp + ".txt"));
-    const debList = new Array<string>();
-    const debPath = path.join(fileInfo.dir, idPart + ".deb.0.5.full.txt");
-    try {
-      const debContent = await fs.readFile(debPath, "utf8");
-      for (const line of debContent.split(/\r?\n/)) {
-        const trimmed = line.trim();
-        if (trimmed && REGEX.debKeyword.test(trimmed)) {
-          debList.push(trimmed);
-        }
-      }
-    } catch {
-      // 無 deb 檔
-    }
-    const maxAnalysisMs = CONFIG.minAnalysisDaysBeforeIssued * 24 * 60 * 60 * 1000;
-    const drvErrMatches = evtLines.filter((l) => {
-      if (!REGEX.drvErrCol7.test(l)) return false;
-      const dt = parseLogDateTime(l);
-      return dt !== null && qmsIssueTime.getTime() - dt.getTime() < maxAnalysisMs;
-    });
-    if (drvErrMatches.length === 0) continue;
-    const rebuildSeq = new Array<RebuildRecord>();
-    for (const line of evtLines) {
-      if (!REGEX.rebuildCol7.test(line)) continue;
-      const dt = parseLogDateTime(line);
-      if (!dt) continue;
-      const startM = line.match(REGEX.rebuildStart);
-      if (startM?.groups?.LD) {
-        const ld = startM.groups.LD;
-        const existing = rebuildSeq.find((r) => r.LDID === ld && r.EndTime === null);
-        if (existing) {
-          // 同 LD 在尚未收尾前又出現一次開始事件：目前行為是起點往後移（區間變窄）
-          if (dt.getTime() !== existing.StartTime.getTime()) {
-            state.errorLogList.push(
-              officeID + ": LD " + ld + " rebuild 開始事件重複，StartTime 由 " +
-                formatLogDateTime(existing.StartTime) + " 改為 " + formatLogDateTime(dt)
-            );
-          }
-          existing.StartTime = dt;
-        } else {
-          rebuildSeq.push({ LDID: ld, StartTime: dt, EndTime: null });
-        }
-      } else {
-        const cmpltM = line.match(REGEX.rebuildCmplt);
-        if (cmpltM?.groups?.LD) {
-          // RebuildRecord 一律與 StartTime 同時建立（見上方 push）， StartTime 不會為 null
-          const existing = rebuildSeq.find(
-            (r) => r.LDID === cmpltM.groups!.LD && r.EndTime === null
-          );
-          if (existing) existing.EndTime = dt;
-          else {
-            // 孤立完成事件：開始事件落在日誌範圍外或被過濾掉，該段重建期間對判定不可見
-            state.errorLogList.push(
-              officeID + ": LD " + cmpltM.groups.LD + " rebuild 完成事件找不到對應的開始事件（起點可能在日誌範圍外）: " +
-                formatLogDateTime(dt)
-            );
-          }
-        }
-      }
-    }
-    const { doMore, supportElapsed } = analyzeTicketDisks({
-      officeID,
-      idPart,
-      qmsIssueTime,
-      thisTicket,
-      storageConfig,
-      diskMap,
-      sortedFinalAnalysisReport,
-      drvErrMatches,
-      debList,
-      rebuildSeq,
-      state,
-    });
-    const baseName = fileInfo.name;
-    const mediaErrOutPath = path.join(subOutDir, baseName + "_" + timestamp + "_mediaerror.txt");
-    const reportSections = [
-      "=== Disk Media Error Analysis Report (Grouped by ID) ===\r\nGenerated on: " + new Date() + "\r\nIssued on: " + qmsIssueTime + "\r\n",
-      formatTable(parsedLogsObj, ["ID", "SectorHex", "GBZone", "Time", "Elapsed", "AdjElapsed"]),
-      formatTable(sortedFinalReport, ["DriveID", "StartSector", "GB_Zone", "ErrorCount", "StartTime", "EndTime", "Duration", "Elapsed"]),
-      formatTable(sortedFinalAnalysisReport, ["DriveID", "StartSector", "GB_Zone", "ErrorCount", "StartTime", "EndTime", "Duration", "Elapsed"]),
-    ].filter(Boolean);
-    await fs.writeFile(mediaErrOutPath, reportSections.join("\r\n\r\n") + "\r\n", "utf8");
-    if (supportElapsed && storageConfig) {
-      await logMediaErrorEvent(officeID, parsedLogsObj, storageConfig.DiskList, path.join(outDir, CONFIG.mediaErrorSummaryFile));
-    }
-    const csvPath = path.join(subOutDir, "Disk_Error_Report_" + baseName + "_" + timestamp + ".csv");
-    const csvCols: Array<keyof MediaErrorGroupReport> = [
-      "DriveID", "StartSector", "GB_Zone", "ErrorCount", "StartTime", "EndTime", "Duration", "Elapsed",
-    ];
-    const csvBody = [
-      csvCols.join(","),
-      ...sortedFinalReport.map((r) =>
-        csvCols.map((c) => '"' + (r[c] instanceof Date ? (r[c] as Date).toISOString() : String(r[c])) + '"').join(",")
-      ),
-    ].join("\r\n");
-    await fs.writeFile(csvPath, "\uFEFF" + csvBody, "utf8");
-    if (drvFailedMatches.length > 0) {
-      const evtFiltered = evtLines
-        .map((l) => l.trim())
-        .filter((l) => {
-          if (!l) return false;
-          const cols = l.split(/\s+/);
-          return cols.length >= 7 && REGEX.pattern2Col7.test(" " + l);
-        });
-      if (evtFiltered.length > 0) {
-        summary1List.push(evtPath + " : " + mediaErrMatches[0].trim());
-        const merged = evtFiltered.concat(debList).sort((a, b) => {
-          const ta = parseLogDateTime(a)?.getTime() ?? 0;
-          const tb = parseLogDateTime(b)?.getTime() ?? 0;
-          return ta - tb;
-        });
-        await fs.writeFile(path.join(subOutDir, baseName + "_" + timestamp + "_error.txt"), merged.join("\r\n") + "\r\n", "utf8");
-        if (CONFIG.backupLogFile) {
-          await backupLogFiles(fileInfo.dir, idPart, timestamp, subOutDir);
-        }
-      }
-    }
-    if (doMore) processMoreFileList.push(evtPath);
   }
+
   // 輸出總結報告
   if (summaryList.length > 0) {
     await fs.writeFile(path.join(outDir, CONFIG.resultFile), summaryList.join("\r\n") + "\r\n", "utf8");
