@@ -324,7 +324,9 @@ export function analyzeTicketDisks(params: {
         if (drvFailBeforeErr === 0 || drvFailBeforeTmout === 0) {
           state.numOfFailDrvAfterErr++;
           numOfDrvFailAfterErrInThisQMS++;
-          if (currDisk && currDisk.FailureReason <= 0) {
+          // drvFailAfterTmoutReason 為 -1（無 deb timeout 事件）時不可相加，
+          // 否則 3 + (-1) = 2 會誤標成 SmartDetect；保持原值（未判定）
+          if (currDisk && currDisk.FailureReason <= 0 && drvFailAfterTmoutReason >= 0) {
             currDisk.FailureReason = ERROR_CODES.DrvFailed + drvFailAfterTmoutReason;
           }
         } else {
