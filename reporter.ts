@@ -154,7 +154,10 @@ export async function writeTicketSummary(
   ];
   const csvLines = [csvHeaders.join(",")];
   for (const r of rows) {
-    const hyperlink = `=HYPERLINK("${r.LogLocationText}","${r.QMS}")`;
+    // HYPERLINK 公式內的字串常數以 " 包圍，值內出現 " 必須加倍（公式層逸出），
+    // 否則路徑/SN 含引號時公式破損；外層再經 escapeCsvCell 做 CSV 層逸出（雙重包圍是正確的）
+    const escFormula = (v: unknown) => String(v ?? "").replace(/"/g, '""');
+    const hyperlink = `=HYPERLINK("${escFormula(r.LogLocationText)}","${escFormula(r.QMS)}")`;
     const line = [
       r.Model, r.QMS, r.ChassisSN, r.MaxRespTime, r.MaxTag, r.MaxIOTimeout,
       r.DiskID, r.LDID, r.VendorProduct, r.Revision, r.DiskSN, r.SizeGB,
