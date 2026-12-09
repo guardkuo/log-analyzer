@@ -29,7 +29,7 @@ export const CONFIG = {
   searchFolders: ["Japan-office", "Pan-asia-office", "CN", "EU", "USA_office"],
 
   // 輸出設定：未指定 outputDir 時的報表落點
-  // （不用 process.cwd()，否則會跟著啟動 pi 的位置写進隨機目錄）
+  // （不用 process.cwd()，否則會跟著啟動 pi 的位置寫進隨機目錄）
   outputFolder: "E:\\tmp\\LogAnalysis",
 } as const;
 

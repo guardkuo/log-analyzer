@@ -91,7 +91,7 @@ export default function (pi: ExtensionAPI) {
           details,
         };
       } catch (err) {
-        // 不讓原始 exception 直接抛出：給模型有意義的錯誤文字，details 保留失敗原因供 UI 顯示
+        // 不讓原始 exception 直接拋出：給模型有意義的錯誤文字，details 保留失敗原因供 UI 顯示
         const msg = err instanceof Error ? err.message : String(err);
         const details: ToolDetails = { found: false, daysAgo: params.daysAgo, summary: null, error: msg };
         return {

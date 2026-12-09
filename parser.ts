@@ -36,7 +36,7 @@ export interface ParseSummary {
 function getOfficeID(filePath: string): string {
   const pattern = /[A-Za-z]+-\d+/;
   // 由最深層目錄往淺層找，且排除檔名本身：
-  // 原版（LogParse.ps1 Get-OfficeID）由左至右扫全路徑，祖先目錄若恰好含同形碼
+  // 原版（LogParse.ps1 Get-OfficeID）由左至右掃全路徑，祖先目錄若恰好含同形碼
   // （例如 share 名或部門資料夾）會先於真正的 office 資料夾被擷取；
   // 深層優先在一般佈局下結果相同，僅在祖先干擾時才與原版不同（那正是原版會錯的情況）
   const segments = filePath.split(/[/\\]+/).filter(Boolean);
