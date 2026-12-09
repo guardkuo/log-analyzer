@@ -18,20 +18,20 @@ npm install --allow-remote=all
 registry 上的 `xlsx@0.18.5` 含 ReDoS 與 prototype pollution 弱點
 （GHSA-5pg2-7h6f-gM8G、GHSA-4r6h-8v6p-xvw6），修正版只在 CDN 發布。
 
-本機 npm 若設定 `allow-remote = "none"`（部分企業政策），安裝远程 tarball 會報
+本機 npm 若設定 `allow-remote = "none"`（部分企業政策），安裝遠端 tarball 會報
 `EALLOWREMOTE`，需如上指令加 `--allow-remote=all`，或在 `.npmrc` 放寬：
 
 ```ini
-; 方案一：单次安装
+; 方案一：單次安裝
 npm install --allow-remote=all
 
-; 方案二：仅针对 cdn.sheetjs.com 放行（写入 userconfig）
+; 方案二：僅針對 cdn.sheetjs.com 放行（寫入 userconfig）
 @sheetjs:registry=https://cdn.sheetjs.com/
 ; 若 npm 版本不支援 per-registry 設定，改用方案一
 ```
 
 安裝後確認 `node_modules/xlsx/package.json` 的 `version` 為 `0.20.3`。
-`node_modules` 内**不應**出現 `@earendil-works/pi-*` 或 `typebox` 實體套件——
+`node_modules` 內**不應**出現 `@earendil-works/pi-*` 或 `typebox` 實體套件——
 這些由 Pi host 提供映射，安裝實體複本會繞過映射產生重複類別。
 
 ## 設定
@@ -46,7 +46,7 @@ npm install --allow-remote=all
 | `Summary1.txt` | ticket 明細 + 失效硬碟型號統計（Vendor/Model/Count） |
 | `Summary_unfailure.csv/.xlsx` | 僅分析但未失效的 ticket |
 | `summary<日期>.xlsx` | 逐顆硬碟明細（含 LogLocation 超連結） |
-| `LogParse.log` / `error.log` | 解析過程日誌／例外記錄 |
+| `LogParse.log` / `error.log` | 解析過程日誌／例外紀錄 |
 | `processedfile.txt` / `unprocessedfile.txt` / `processmorefile.txt` | 檔案處理對帳清單 |
 
 ## 開發
