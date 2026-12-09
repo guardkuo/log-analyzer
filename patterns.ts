@@ -86,6 +86,13 @@ export function parseLogDateTime(line: string): Date | null {
   return new Date(2000 + yy, mm - 1, dd, hh, min, ss);
 }
 
+/**
+ * 格式化日誌層時間為 yy-MM-dd HH:mm:ss。
+ * 注意：時間部分刻意用連字號（HH-mm-ss），與 parseLogDateTime 吃的原始日誌
+ * 格式（HH:mm:ss）不同——這是忠於原版 LogParse.ps1 L1005 的
+ * Get-Date -Format "yy-MM-dd HH-mm-ss"，保持與歷史 LogParse.log 可比對；
+ * 輸出只進報表/日誌文字，不會再被 parseLogDateTime 解析，故不會產生不一致問題。勿改。
+ */
 export function formatLogDateTime(d: Date): string {
   const pad = (n: number) => String(n).padStart(2, "0");
   const yy = String(d.getFullYear()).slice(-2);
